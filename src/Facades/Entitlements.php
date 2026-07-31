@@ -11,9 +11,11 @@ use Illuminate\Support\Facades\Facade;
 use LucaLongo\LaravelEntitlements\Contracts\EntitlementType;
 use LucaLongo\LaravelEntitlements\Data\EntitlementSnapshot;
 use LucaLongo\LaravelEntitlements\Entitlements as EntitlementsService;
+use LucaLongo\LaravelEntitlements\Enums\PlanTransitionMode;
 use LucaLongo\LaravelEntitlements\Models\License;
 use LucaLongo\LaravelEntitlements\Models\LicenseUsage;
 use LucaLongo\LaravelEntitlements\Models\Plan;
+use LucaLongo\LaravelEntitlements\Models\PlanTransition;
 
 /**
  * @method static Collection<int, License> assignPlan(Model $subscriber, Plan $plan, CarbonInterface $startsAt, array $quantityOverrides = [], ?CarbonInterface $endsAt = null)
@@ -29,6 +31,9 @@ use LucaLongo\LaravelEntitlements\Models\Plan;
  * @method static EntitlementSnapshot snapshot(Model $subscriber)
  * @method static void reconcile(License $license)
  * @method static array recalculate(Model $subscriber)
+ * @method static PlanTransition changePlan(License $anchor, Plan $newPlan, PlanTransitionMode $mode, array $quantityOverrides = [], ?CarbonInterface $scheduledAt = null)
+ * @method static void cancelTransition(PlanTransition $transition)
+ * @method static int applyDueTransitions()
  */
 final class Entitlements extends Facade
 {

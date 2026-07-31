@@ -63,19 +63,21 @@ return [
 
     // Override models if you want to extend them
     'models' => [
-        'plan_category'  => \LucaLongo\LaravelEntitlements\Models\PlanCategory::class,
-        'plan'           => \LucaLongo\LaravelEntitlements\Models\Plan::class,
-        'plan_item'      => \LucaLongo\LaravelEntitlements\Models\PlanItem::class,
-        'license'        => \LucaLongo\LaravelEntitlements\Models\License::class,
-        'license_usage'  => \LucaLongo\LaravelEntitlements\Models\LicenseUsage::class,
+        'plan_category'    => \LucaLongo\LaravelEntitlements\Models\PlanCategory::class,
+        'plan'             => \LucaLongo\LaravelEntitlements\Models\Plan::class,
+        'plan_item'        => \LucaLongo\LaravelEntitlements\Models\PlanItem::class,
+        'license'          => \LucaLongo\LaravelEntitlements\Models\License::class,
+        'license_usage'    => \LucaLongo\LaravelEntitlements\Models\LicenseUsage::class,
+        'plan_transition'  => \LucaLongo\LaravelEntitlements\Models\PlanTransition::class,
     ],
 
     'table_names' => [
-        'plan_categories' => 'entitlement_plan_categories',
-        'plans'           => 'entitlement_plans',
-        'plan_items'      => 'entitlement_plan_items',
-        'licenses'        => 'entitlement_licenses',
-        'license_usages'  => 'entitlement_license_usages',
+        'plan_categories'  => 'entitlement_plan_categories',
+        'plans'            => 'entitlement_plans',
+        'plan_items'       => 'entitlement_plan_items',
+        'licenses'         => 'entitlement_licenses',
+        'license_usages'   => 'entitlement_license_usages',
+        'plan_transitions' => 'entitlement_plan_transitions',
     ],
 ];
 ```
@@ -485,6 +487,10 @@ Then return it from your enum's `strategy()` method.
 | `ReleaseRequested`   | `LicenseUsage $usage`                                    | Two-phase release: status transitioned to `Releasing`       |
 | `LicenseReleased`    | `LicenseUsage $usage`                                    | Final release: status transitioned to `Released`            |
 | `LicenseReconciled`  | `License $license`                                       | After `reconcile()` recomputes the counter                  |
+| `PlanTransitionScheduled` | `PlanTransition $transition`                        | After `changePlan()` persists the transition                |
+| `PlanTransitionApplied`   | `PlanTransition $transition, License $oldAnchor, License $newAnchor` | After a transition is applied (immediately or by the scheduled command) |
+| `PlanTransitionCancelled` | `PlanTransition $transition`                        | After `cancelTransition()`, or when a new `changePlan()` replaces the pending transition |
+| `PlanTransitionFailed`    | `PlanTransition $transition, Throwable $exception`  | When applying a due transition throws; the transition is marked `Failed` |
 
 Hook your domain logic via standard Laravel listeners. The two-phase release flow is typically wired as: `ReleaseRequested → dispatch external job → on completion call `confirmRelease()`.
 
@@ -492,6 +498,15 @@ Hook your domain logic via standard Laravel listeners. The two-phase release flo
 
 - `NoEntitlementAvailableException` — thrown by strategies when capacity is insufficient
 - `InvalidEntitlementTypeException` — thrown at boot if `config('entitlements.type_enum')` doesn't reference a valid backed enum implementing `EntitlementType`
+- `UnsupportedEntitlementOperationException` — consume/release on a read-only (computed or boolean) type, `can()` on a boolean type, or `allows()` on a countable type
+- `ComputedUsageResolverException` — resolver missing for a computed type, registered for a non-computed type, or returning a negative or non-integer result
+- `AnchorNotActiveForTransition` — `changePlan()` called on a non-anchor or expired license
+- `IncompatiblePlanTransition` — the target plan drops a type that still has open usages
+- `InsufficientCapacityForTransition` — the target plan's capacity is lower than the currently used amount
+- `InvalidTransitionScheduledDate` — `AtDate` mode with a missing or past `scheduledAt`
+- `NoOpPlanTransition` — the target plan and quantities are identical to the current ones
+- `PlanCategoryExclusivityViolation` — a second active plan in a category where `allows_multiple_active_plans` is `false`
+- `TransitionAlreadyResolved` — cancelling or applying a transition that is no longer pending
 
 ## Filament integration (optional)
 
@@ -717,6 +732,13 @@ php artisan vendor:publish --tag="entitlements-translations"
 ```
 
 You can then edit `lang/it.json` and `lang/en.json` and add other locales (e.g. `lang/fr.json`) using the English strings as keys.
+
+## AI guidelines (Laravel Boost)
+
+This package ships [Laravel Boost](https://github.com/laravel/boost) guidelines.
+If your app uses Boost, run `php artisan boost:install` (or
+`php artisan boost:update --discover`) and select `laravel-entitlements` to give
+your AI agent package-specific instructions.
 
 ## Testing
 
