@@ -9,16 +9,20 @@ use Awcodes\BadgeableColumn\Components\BadgeableColumn;
 use Filament\Actions\BulkActionGroup;
 use Filament\Actions\DeleteBulkAction;
 use Filament\Actions\EditAction;
+use Filament\Notifications\Notification;
 use Filament\Tables\Columns\IconColumn;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Filters\TernaryFilter;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Collection;
 use LucaLongo\LaravelEntitlements\Enums\BillingPeriod;
+use LucaLongo\LaravelEntitlements\Models\License;
 use LucaLongo\LaravelEntitlements\Models\Plan;
 use LucaLongo\LaravelEntitlements\Models\PlanCategory;
 use LucaLongo\LaravelEntitlements\Models\PlanItem;
+use LucaLongo\LaravelEntitlements\Models\PlanTransition;
 
 final class PlansTable
 {
@@ -79,7 +83,24 @@ final class PlansTable
             ])
             ->toolbarActions([
                 BulkActionGroup::make([
-                    DeleteBulkAction::make(),
+                    DeleteBulkAction::make()
+                        ->before(function (DeleteBulkAction $action, Collection $records): void {
+                            $planIds = $records->pluck('id');
+
+                            $inUse = License::query()->whereIn('plan_id', $planIds)->exists()
+                                || PlanTransition::query()->whereIn('target_plan_id', $planIds)->exists();
+
+                            if (! $inUse) {
+                                return;
+                            }
+
+                            Notification::make()
+                                ->title(__('Cannot delete plans that are in use.'))
+                                ->danger()
+                                ->send();
+
+                            $action->cancel();
+                        }),
                 ]),
             ]);
     }

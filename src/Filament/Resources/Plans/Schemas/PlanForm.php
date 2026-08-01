@@ -69,6 +69,7 @@ final class PlanForm
                         Select::make('type')
                             ->options(fn (): array => self::typeOptions())
                             ->required()
+                            ->distinct()
                             ->live()
                             ->afterStateUpdated(function (mixed $state, Get $get, Set $set): void {
                                 if (self::isBooleanType($state)) {

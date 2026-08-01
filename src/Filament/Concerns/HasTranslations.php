@@ -49,16 +49,4 @@ trait HasTranslations
 
         return $tooltip ? __($tooltip) : null;
     }
-
-    public static function getTitle(): string
-    {
-        return __(parent::getTitle());
-    }
-
-    public static function getNavigationItem(): ?string
-    {
-        $item = parent::getNavigationItem();
-
-        return $item ? __($item) : null;
-    }
 }

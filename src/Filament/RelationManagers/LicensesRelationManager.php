@@ -36,6 +36,7 @@ use LucaLongo\LaravelEntitlements\Exceptions\PlanCategoryExclusivityViolation;
 use LucaLongo\LaravelEntitlements\Exceptions\TransitionAlreadyResolved;
 use LucaLongo\LaravelEntitlements\Facades\Entitlements;
 use LucaLongo\LaravelEntitlements\Models\License;
+use LucaLongo\LaravelEntitlements\Models\LicenseUsage;
 use LucaLongo\LaravelEntitlements\Models\Plan;
 use LucaLongo\LaravelEntitlements\Models\PlanItem;
 use LucaLongo\LaravelEntitlements\Strategies\BooleanStrategy;
@@ -235,7 +236,9 @@ final class LicensesRelationManager extends RelationManager
                                 Select::make('target_plan_id')
                                     ->label(__('Plan'))
                                     ->options(fn (): array => Plan::query()
-                                        ->active()
+                                        ->where(fn (Builder $query) => $query
+                                            ->where('is_active', true)
+                                            ->orWhere('id', $record->plan_id))
                                         ->with('items')
                                         ->get()
                                         ->mapWithKeys(fn (Plan $plan): array => [$plan->id => self::planOptionLabel($plan)])
@@ -293,7 +296,8 @@ final class LicensesRelationManager extends RelationManager
                             |InsufficientCapacityForTransition
                             |AnchorNotActiveForTransition
                             |NoOpPlanTransition
-                            |InvalidTransitionScheduledDate $e
+                            |InvalidTransitionScheduledDate
+                            |TransitionAlreadyResolved $e
                         ) {
                             self::notifyDomainError($e);
 
@@ -343,19 +347,15 @@ final class LicensesRelationManager extends RelationManager
                     ->form([
                         Select::make('license_usage_id')
                             ->label(__('Slot'))
-                            ->options(fn ($record): array => $record->usages()
-                                ->where('status', LicenseUsageStatus::Releasing)
+                            ->options(fn (License $record): array => self::releasingUsages($record)
                                 ->pluck('id', 'id')
                                 ->all())
                             ->required()
                             ->native(false),
                     ])
-                    ->visible(fn ($record): bool => $record->usages()
-                        ->where('status', LicenseUsageStatus::Releasing)
-                        ->exists())
-                    ->action(function (array $data, $record): void {
-                        $usage = $record->usages()
-                            ->where('status', LicenseUsageStatus::Releasing)
+                    ->visible(fn (License $record): bool => self::releasingUsages($record)->exists())
+                    ->action(function (array $data, License $record): void {
+                        $usage = self::releasingUsages($record)
                             ->findOrFail($data['license_usage_id']);
 
                         Entitlements::forceRelease($usage);
@@ -444,6 +444,18 @@ final class LicensesRelationManager extends RelationManager
     private static function groupLicenses(License $anchor): Collection
     {
         return collect([$anchor])->merge($anchor->children);
+    }
+
+    /**
+     * Releasing usages across the whole license group (anchor + children).
+     *
+     * @return Builder<LicenseUsage>
+     */
+    private static function releasingUsages(License $anchor): Builder
+    {
+        return LicenseUsage::query()
+            ->whereIn('license_id', self::groupLicenses($anchor)->pluck('id'))
+            ->where('status', LicenseUsageStatus::Releasing);
     }
 
     private static function resourceUsageLine(License $license): string
