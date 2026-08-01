@@ -43,7 +43,7 @@ it('publishes translations under the entitlements-translations tag', function ()
     $source = array_key_first($paths);
 
     expect($source)->toEndWith('lang')
-        ->and($paths[$source])->toBe($this->app->langPath());
+        ->and($paths[$source])->toBe($this->app->langPath('vendor/laravel-entitlements'));
 });
 
 it('does not register the legacy laravel-entitlements-* publish tags', function (): void {

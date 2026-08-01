@@ -82,11 +82,10 @@ it('assigns the first license as anchor and subsequent licenses as children', fu
     $plan = Plan::factory()->create();
     PlanItem::factory()->for($plan)->create(['type' => TestType::Single->value, 'quantity' => 3]);
     PlanItem::factory()->for($plan)->create(['type' => TestType::Pooled->value, 'quantity' => 500]);
-    PlanItem::factory()->for($plan)->create(['type' => TestType::Single->value, 'quantity' => 7]);
 
     $licenses = Entitlements::assignPlan($subscriber, $plan, now());
 
-    expect($licenses)->toHaveCount(3);
+    expect($licenses)->toHaveCount(2);
 
     $anchor = $licenses->first();
     expect($anchor->parent_id)->toBeNull();

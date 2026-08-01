@@ -105,9 +105,9 @@ final class License extends Model
     public function nextBillingAt(): Attribute
     {
         return Attribute::get(function (): ?CarbonInterface {
-            $billingPeriod = $this->plan?->billing_period;
+            $plan = $this->plan;
 
-            if ($billingPeriod === null) {
+            if ($plan === null || ! $plan->is_recurring) {
                 return $this->ends_at;
             }
 
@@ -115,7 +115,7 @@ final class License extends Model
             $cursor = $this->starts_at->copy();
 
             while ($cursor->lessThanOrEqualTo($now)) {
-                $cursor = $billingPeriod->advance($cursor);
+                $cursor = $plan->billing_period->advance($cursor);
             }
 
             return $cursor;

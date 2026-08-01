@@ -41,6 +41,7 @@ use LucaLongo\LaravelEntitlements\Models\PlanTransition;
 use LucaLongo\LaravelEntitlements\Strategies\BooleanStrategy;
 use LucaLongo\LaravelEntitlements\Strategies\ComputedStrategy;
 use LucaLongo\LaravelEntitlements\Strategies\ReadOnlyStrategy;
+use LucaLongo\LaravelEntitlements\Support\EntitlementModels;
 
 final class Entitlements
 {
@@ -139,7 +140,7 @@ final class Entitlements
             return $this->capacity($subscriber, $type);
         }
 
-        return (int) License::query()
+        return (int) EntitlementModels::license()::query()
             ->where('subscriber_type', $subscriber->getMorphClass())
             ->where('subscriber_id', $subscriber->getKey())
             ->valid()
@@ -150,7 +151,7 @@ final class Entitlements
 
     public function capacity(Model $subscriber, EntitlementType $type): int
     {
-        return (int) License::query()
+        return (int) EntitlementModels::license()::query()
             ->where('subscriber_type', $subscriber->getMorphClass())
             ->where('subscriber_id', $subscriber->getKey())
             ->valid()
@@ -207,17 +208,7 @@ final class Entitlements
         }
 
         DB::transaction(function () use ($license): void {
-            $locked = License::query()
-                ->whereKey($license->getKey())
-                ->lockForUpdate()
-                ->firstOrFail();
-
-            $open = (int) $locked->usages()->open()->sum('amount');
-
-            $locked->update([
-                'slot_used' => $open,
-                'last_checked_at' => now(),
-            ]);
+            $this->syncLicenseCounters($license);
         });
 
         $license->refresh();
@@ -230,7 +221,7 @@ final class Entitlements
      */
     public function recalculate(Model $subscriber): array
     {
-        $licenses = License::query()
+        $licenses = EntitlementModels::license()::query()
             ->where('subscriber_type', $subscriber->getMorphClass())
             ->where('subscriber_id', $subscriber->getKey())
             ->get()
@@ -253,23 +244,19 @@ final class Entitlements
         array $quantityOverrides = [],
         ?CarbonInterface $scheduledAt = null,
     ): PlanTransition {
-        $this->validateTransition($anchor, $newPlan, $quantityOverrides, $mode);
+        $this->validateTransition($anchor, $newPlan, $quantityOverrides);
 
         $effectiveScheduledAt = $this->resolveScheduledAt($anchor, $mode, $scheduledAt);
 
         /** @var PlanTransition $transition */
         /** @var Collection<int, PlanTransition> $replaced */
         [$transition, $replaced] = DB::transaction(function () use ($anchor, $newPlan, $mode, $quantityOverrides, $effectiveScheduledAt): array {
-            $replaced = PlanTransition::query()
-                ->where('anchor_license_id', $anchor->id)
-                ->where('status', PlanTransitionStatus::Pending->value)
-                ->lockForUpdate()
-                ->get();
-
-            // Re-check the anchor under lock: a concurrent apply of the pending
-            // transition being replaced may have just closed it.
+            // Lock the anchor first: it serializes concurrent changePlan calls
+            // on the same anchor, so the pending-transitions read below cannot
+            // miss a transition inserted by a concurrent call. It also re-checks
+            // expiry: a concurrent apply may have just closed the anchor.
             /** @var License $lockedAnchor */
-            $lockedAnchor = License::query()
+            $lockedAnchor = EntitlementModels::license()::query()
                 ->whereKey($anchor->getKey())
                 ->lockForUpdate()
                 ->firstOrFail();
@@ -278,11 +265,17 @@ final class Entitlements
                 throw AnchorNotActiveForTransition::expired($anchor->id);
             }
 
+            $replaced = EntitlementModels::planTransition()::query()
+                ->where('anchor_license_id', $anchor->id)
+                ->where('status', PlanTransitionStatus::Pending->value)
+                ->lockForUpdate()
+                ->get();
+
             foreach ($replaced as $stale) {
                 $stale->update(['status' => PlanTransitionStatus::Cancelled->value]);
             }
 
-            $transition = PlanTransition::create([
+            $transition = EntitlementModels::planTransition()::query()->create([
                 'anchor_license_id' => $anchor->id,
                 'target_plan_id' => $newPlan->id,
                 'apply_mode' => $mode->value,
@@ -338,7 +331,7 @@ final class Entitlements
     {
         DB::transaction(function () use ($transition): void {
             /** @var PlanTransition $locked */
-            $locked = PlanTransition::query()
+            $locked = EntitlementModels::planTransition()::query()
                 ->whereKey($transition->getKey())
                 ->lockForUpdate()
                 ->firstOrFail();
@@ -359,7 +352,7 @@ final class Entitlements
     {
         $applied = 0;
 
-        PlanTransition::due()->orderBy('scheduled_at')->get()->each(function (PlanTransition $transition) use (&$applied): void {
+        EntitlementModels::planTransition()::query()->due()->orderBy('scheduled_at')->get()->each(function (PlanTransition $transition) use (&$applied): void {
             try {
                 $this->applyTransition($transition);
                 $applied++;
@@ -375,9 +368,10 @@ final class Entitlements
     {
         try {
             /** @var License $anchor */
-            $anchor = DB::transaction(function () use ($transition): License {
+            /** @var array<int, int> $reconciledIds */
+            [$anchor, $reconciledIds] = DB::transaction(function () use ($transition): array {
                 /** @var PlanTransition $locked */
-                $locked = PlanTransition::query()
+                $locked = EntitlementModels::planTransition()::query()
                     ->whereKey($transition->getKey())
                     ->lockForUpdate()
                     ->firstOrFail();
@@ -390,7 +384,7 @@ final class Entitlements
                 // strategies lock the same rows, so in-flight consumptions either
                 // commit before this (and their usages get migrated) or wait and
                 // then find the group already closed.
-                $oldGroupIds = License::query()
+                $oldGroupIds = EntitlementModels::license()::query()
                     ->where('id', $locked->anchor_license_id)
                     ->orWhere('parent_id', $locked->anchor_license_id)
                     ->lockForUpdate()
@@ -402,7 +396,7 @@ final class Entitlements
                 $newPlan = $locked->targetPlan()->with('items')->firstOrFail();
                 $overrides = $locked->quantity_overrides ?? [];
 
-                $this->validateTransition($anchor, $newPlan, $overrides, PlanTransitionMode::Immediate, skipAnchorActiveCheck: $locked->apply_mode === PlanTransitionMode::EndOfPeriod);
+                $this->validateTransition($anchor, $newPlan, $overrides, skipAnchorActiveCheck: $locked->apply_mode === PlanTransitionMode::EndOfPeriod);
 
                 $subscriber = $anchor->subscriber;
                 $transitionAt = now();
@@ -424,7 +418,7 @@ final class Entitlements
                     $newLicensesByType[$item->type->value] = $license;
                 }
 
-                $usages = LicenseUsage::query()
+                $usages = EntitlementModels::licenseUsage()::query()
                     ->whereIn('license_id', $oldGroupIds)
                     ->with('license')
                     ->open()
@@ -436,17 +430,26 @@ final class Entitlements
                     $oldLicense = $usage->license;
                     $target = $newLicensesByType[$oldLicense->type->value] ?? null;
                     if ($target === null) {
-                        throw IncompatiblePlanTransition::forType((string) $oldLicense->type->value);
+                        throw IncompatiblePlanTransition::forType($oldLicense->type);
                     }
                     $usage->update(['license_id' => $target->id]);
                 }
 
-                License::query()
+                EntitlementModels::license()::query()
                     ->whereIn('id', $oldGroupIds)
                     ->update(['ends_at' => $transitionAt]);
 
+                $reconciledIds = [];
+
                 foreach ($newLicensesByType as $license) {
-                    $this->reconcile($license->fresh());
+                    if ($license->type->strategy() instanceof ReadOnlyStrategy) {
+                        continue;
+                    }
+
+                    /** @var License $freshLicense */
+                    $freshLicense = $license->fresh();
+                    $this->syncLicenseCounters($freshLicense);
+                    $reconciledIds[] = (int) $freshLicense->getKey();
                 }
 
                 $locked->update([
@@ -455,8 +458,14 @@ final class Entitlements
                     'new_anchor_license_id' => $newAnchorId,
                 ]);
 
-                return $anchor;
+                return [$anchor, $reconciledIds];
             });
+
+            foreach ($reconciledIds as $licenseId) {
+                /** @var License $reconciled */
+                $reconciled = EntitlementModels::license()::query()->findOrFail($licenseId);
+                LicenseReconciled::dispatch($reconciled);
+            }
 
             /** @var PlanTransition $fresh */
             $fresh = $transition->fresh();
@@ -479,13 +488,32 @@ final class Entitlements
     }
 
     /**
+     * Aligns the license counters with its open usages. Must run inside a
+     * transaction; the caller is responsible for dispatching LicenseReconciled
+     * after commit.
+     */
+    private function syncLicenseCounters(License $license): void
+    {
+        $locked = EntitlementModels::license()::query()
+            ->whereKey($license->getKey())
+            ->lockForUpdate()
+            ->firstOrFail();
+
+        $open = (int) $locked->usages()->open()->sum('amount');
+
+        $locked->update([
+            'slot_used' => $open,
+            'last_checked_at' => now(),
+        ]);
+    }
+
+    /**
      * @param  array<int, int>  $quantityOverrides
      */
     private function validateTransition(
         License $anchor,
         Plan $newPlan,
         array $quantityOverrides,
-        PlanTransitionMode $mode,
         bool $skipAnchorActiveCheck = false,
     ): void {
         $this->assertValidQuantityOverrides($quantityOverrides);
@@ -500,9 +528,13 @@ final class Entitlements
 
         $newPlan->loadMissing(['items', 'category']);
 
+        if ($newPlan->items->isEmpty()) {
+            throw IncompatiblePlanTransition::emptyPlan();
+        }
+
         $newItemsByType = $newPlan->items->keyBy(fn (PlanItem $i) => $i->type->value);
 
-        $groupLicenses = License::query()
+        $groupLicenses = EntitlementModels::license()::query()
             ->where('id', $anchor->id)
             ->orWhere('parent_id', $anchor->id)
             ->get();
@@ -513,7 +545,7 @@ final class Entitlements
 
         $groupLicenseIds = $groupLicenses->pluck('id');
 
-        $openUsageLicenseIds = LicenseUsage::query()
+        $openUsageLicenseIds = EntitlementModels::licenseUsage()::query()
             ->whereIn('license_id', $groupLicenseIds)
             ->open()
             ->pluck('license_id')
@@ -521,18 +553,27 @@ final class Entitlements
 
         $openUsageTypes = $groupLicenses
             ->whereIn('id', $openUsageLicenseIds->all())
-            ->map(fn (License $l) => $l->type->value)
-            ->unique();
+            ->map(fn (License $l): EntitlementType => $l->type)
+            ->unique(fn (EntitlementType $t): string => (string) $t->value);
 
         foreach ($openUsageTypes as $type) {
-            if (! $newItemsByType->has($type)) {
-                throw IncompatiblePlanTransition::forType((string) $type);
+            if (! $newItemsByType->has($type->value)) {
+                throw IncompatiblePlanTransition::forType($type);
             }
         }
 
         $usedByType = $groupLicenses
             ->groupBy(fn (License $l) => $l->type->value)
-            ->map(fn ($licenses) => $licenses->sum('slot_used'));
+            ->map(function (Collection $licenses) use ($anchor): int {
+                /** @var License $first */
+                $first = $licenses->first();
+
+                if ($first->type->strategy() instanceof ComputedStrategy) {
+                    return $this->registeredComputedUsage($anchor->subscriber, $first->type);
+                }
+
+                return (int) $licenses->sum('slot_used');
+            });
 
         foreach ($usedByType as $type => $used) {
             if (! $newItemsByType->has($type)) {
@@ -543,8 +584,8 @@ final class Entitlements
             $item = $newItemsByType->get($type);
             $capacity = $this->effectiveQuantity($item, $quantityOverrides);
 
-            if ((int) $used > $capacity) {
-                throw InsufficientCapacityForTransition::forType((string) $type, (int) $used, $capacity);
+            if ($used > $capacity) {
+                throw InsufficientCapacityForTransition::forType($item->type, $used, $capacity);
             }
         }
 
@@ -598,7 +639,7 @@ final class Entitlements
         // Serializes concurrent check+insert on the category row; the lock is
         // only effective when called inside a transaction (assignPlan, applyTransition).
         /** @var PlanCategory|null $locked */
-        $locked = PlanCategory::query()
+        $locked = EntitlementModels::planCategory()::query()
             ->whereKey($category->getKey())
             ->lockForUpdate()
             ->first();
@@ -607,7 +648,7 @@ final class Entitlements
             return;
         }
 
-        $conflict = License::query()
+        $conflict = EntitlementModels::license()::query()
             ->where('subscriber_type', $subscriberType)
             ->where('subscriber_id', $subscriberId)
             ->whereNull('parent_id')
@@ -659,6 +700,19 @@ final class Entitlements
         return $usage;
     }
 
+    /**
+     * Computed usage for validation purposes: when no resolver is registered
+     * the real usage is unknowable, so the capacity check is skipped.
+     */
+    private function registeredComputedUsage(Model $subscriber, EntitlementType $type): int
+    {
+        if (! isset($this->computedUsageResolvers[$this->resolverKey($type)])) {
+            return 0;
+        }
+
+        return $this->computedUsage($subscriber, $type);
+    }
+
     private function resolverKey(EntitlementType $type): string
     {
         return $type::class.'::'.(string) $type->value;
@@ -705,7 +759,7 @@ final class Entitlements
     ): License {
         $slotTotal = $this->effectiveQuantity($item, $quantityOverrides);
 
-        return License::create([
+        return EntitlementModels::license()::query()->create([
             'subscriber_type' => $subscriber->getMorphClass(),
             'subscriber_id' => $subscriber->getKey(),
             'plan_id' => $plan->id,

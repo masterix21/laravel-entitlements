@@ -16,6 +16,7 @@ use LucaLongo\LaravelEntitlements\Events\ReleaseRequested;
 use LucaLongo\LaravelEntitlements\Exceptions\NoEntitlementAvailableException;
 use LucaLongo\LaravelEntitlements\Models\License;
 use LucaLongo\LaravelEntitlements\Models\LicenseUsage;
+use LucaLongo\LaravelEntitlements\Support\EntitlementModels;
 
 final class SlotStrategy implements EntitlementStrategy
 {
@@ -32,8 +33,9 @@ final class SlotStrategy implements EntitlementStrategy
             throw new \InvalidArgumentException('Amount must be greater than zero.');
         }
 
-        return DB::transaction(function () use ($subscriber, $type, $subject, $amount): LicenseUsage {
-            $licenses = License::query()
+        /** @var array<int, LicenseUsage> $created */
+        $created = DB::transaction(function () use ($subscriber, $type, $subject, $amount): array {
+            $licenses = EntitlementModels::license()::query()
                 ->where('subscriber_type', $subscriber->getMorphClass())
                 ->where('subscriber_id', $subscriber->getKey())
                 ->valid()
@@ -50,7 +52,7 @@ final class SlotStrategy implements EntitlementStrategy
             }
 
             $remaining = $amount;
-            $primaryUsage = null;
+            $created = [];
 
             foreach ($licenses as $license) {
                 if ($remaining <= 0) {
@@ -64,29 +66,31 @@ final class SlotStrategy implements EntitlementStrategy
                 }
 
                 for ($i = 0; $i < $take; $i++) {
-                    $usage = LicenseUsage::query()->create([
+                    $created[] = EntitlementModels::licenseUsage()::query()->create([
                         'license_id' => $license->getKey(),
                         'subject_type' => $subject->getMorphClass(),
                         'subject_id' => $subject->getKey(),
                         'amount' => 1,
                         'status' => LicenseUsageStatus::Active,
                     ]);
-
-                    $primaryUsage ??= $usage;
-
-                    LicenseConsumed::dispatch($usage);
                 }
 
                 $license->increment('slot_used', $take);
                 $remaining -= $take;
             }
 
-            if (! $primaryUsage instanceof LicenseUsage) {
+            if ($created === []) {
                 throw NoEntitlementAvailableException::forSubscriber($subscriber, $type, $amount);
             }
 
-            return $primaryUsage;
+            return $created;
         });
+
+        foreach ($created as $usage) {
+            LicenseConsumed::dispatch($usage);
+        }
+
+        return $created[0];
     }
 
     public function requestRelease(LicenseUsage $usage): void
@@ -101,7 +105,30 @@ final class SlotStrategy implements EntitlementStrategy
             return;
         }
 
-        $usage->update(['status' => LicenseUsageStatus::Releasing]);
+        $requested = DB::transaction(function () use ($usage): bool {
+            $locked = EntitlementModels::licenseUsage()::query()
+                ->whereKey($usage->getKey())
+                ->lockForUpdate()
+                ->first();
+
+            if ($locked === null) {
+                return false;
+            }
+
+            if ($locked->status !== LicenseUsageStatus::Active) {
+                return false;
+            }
+
+            $locked->update(['status' => LicenseUsageStatus::Releasing]);
+
+            return true;
+        });
+
+        if (! $requested) {
+            return;
+        }
+
+        $usage->refresh();
 
         ReleaseRequested::dispatch($usage);
     }
@@ -122,7 +149,7 @@ final class SlotStrategy implements EntitlementStrategy
         }
 
         $released = DB::transaction(function () use ($usage): bool {
-            $locked = LicenseUsage::query()
+            $locked = EntitlementModels::licenseUsage()::query()
                 ->whereKey($usage->getKey())
                 ->lockForUpdate()
                 ->first();
@@ -137,10 +164,10 @@ final class SlotStrategy implements EntitlementStrategy
 
             $locked->update(['status' => LicenseUsageStatus::Released]);
 
-            $affected = License::query()
+            $affected = EntitlementModels::license()::query()
                 ->whereKey($locked->license_id)
-                ->where('slot_used', '>', 0)
-                ->decrement('slot_used');
+                ->where('slot_used', '>=', $locked->amount)
+                ->decrement('slot_used', $locked->amount);
 
             if ($affected === 0) {
                 Log::warning('Slot decrement skipped on release: license counters out of sync, reconcile needed.', [

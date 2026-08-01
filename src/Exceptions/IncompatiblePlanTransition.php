@@ -4,25 +4,21 @@ declare(strict_types=1);
 
 namespace LucaLongo\LaravelEntitlements\Exceptions;
 
+use LucaLongo\LaravelEntitlements\Contracts\EntitlementType;
+use LucaLongo\LaravelEntitlements\Support\EntitlementTypeLabel;
 use RuntimeException;
 
 final class IncompatiblePlanTransition extends RuntimeException
 {
-    public static function forType(string $type): self
+    public static function forType(EntitlementType $type): self
     {
         return new self((string) __('The selected plan does not include the “:type” feature you are currently using.', [
-            'type' => self::humanizeType($type),
+            'type' => EntitlementTypeLabel::resolve($type),
         ]));
     }
 
-    private static function humanizeType(string $type): string
+    public static function emptyPlan(): self
     {
-        $translated = __($type);
-
-        if ($translated !== $type) {
-            return $translated;
-        }
-
-        return ucwords(str_replace(['_', '-'], ' ', $type));
+        return new self((string) __('The selected plan has no resources configured.'));
     }
 }

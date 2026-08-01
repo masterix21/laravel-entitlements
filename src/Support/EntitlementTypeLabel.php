@@ -13,7 +13,11 @@ final class EntitlementTypeLabel
         }
 
         if (method_exists($type, 'getLabel')) {
-            return $type->getLabel();
+            $label = $type->getLabel();
+
+            if ($label !== null) {
+                return $label;
+            }
         }
 
         if (isset($type->name)) {

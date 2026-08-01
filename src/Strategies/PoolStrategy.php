@@ -15,6 +15,7 @@ use LucaLongo\LaravelEntitlements\Events\LicenseReleased;
 use LucaLongo\LaravelEntitlements\Exceptions\NoEntitlementAvailableException;
 use LucaLongo\LaravelEntitlements\Models\License;
 use LucaLongo\LaravelEntitlements\Models\LicenseUsage;
+use LucaLongo\LaravelEntitlements\Support\EntitlementModels;
 
 final class PoolStrategy implements EntitlementStrategy
 {
@@ -24,8 +25,9 @@ final class PoolStrategy implements EntitlementStrategy
             throw new \InvalidArgumentException('Amount must be greater than zero.');
         }
 
-        return DB::transaction(function () use ($subscriber, $type, $subject, $amount): LicenseUsage {
-            $licenses = License::query()
+        /** @var array<int, LicenseUsage> $created */
+        $created = DB::transaction(function () use ($subscriber, $type, $subject, $amount): array {
+            $licenses = EntitlementModels::license()::query()
                 ->where('subscriber_type', $subscriber->getMorphClass())
                 ->where('subscriber_id', $subscriber->getKey())
                 ->valid()
@@ -42,7 +44,7 @@ final class PoolStrategy implements EntitlementStrategy
             }
 
             $remaining = $amount;
-            $primaryUsage = null;
+            $created = [];
 
             foreach ($licenses as $license) {
                 if ($remaining <= 0) {
@@ -55,7 +57,7 @@ final class PoolStrategy implements EntitlementStrategy
                     continue;
                 }
 
-                $usage = LicenseUsage::query()->create([
+                $created[] = EntitlementModels::licenseUsage()::query()->create([
                     'license_id' => $license->getKey(),
                     'subject_type' => $subject->getMorphClass(),
                     'subject_id' => $subject->getKey(),
@@ -65,18 +67,20 @@ final class PoolStrategy implements EntitlementStrategy
 
                 $license->increment('slot_used', $take);
                 $remaining -= $take;
-
-                $primaryUsage ??= $usage;
-
-                LicenseConsumed::dispatch($usage);
             }
 
-            if (! $primaryUsage instanceof LicenseUsage) {
+            if ($created === []) {
                 throw NoEntitlementAvailableException::forSubscriber($subscriber, $type, $amount);
             }
 
-            return $primaryUsage;
+            return $created;
         });
+
+        foreach ($created as $usage) {
+            LicenseConsumed::dispatch($usage);
+        }
+
+        return $created[0];
     }
 
     public function requestRelease(LicenseUsage $usage): void
@@ -96,7 +100,7 @@ final class PoolStrategy implements EntitlementStrategy
         }
 
         $released = DB::transaction(function () use ($usage): bool {
-            $locked = LicenseUsage::query()
+            $locked = EntitlementModels::licenseUsage()::query()
                 ->whereKey($usage->getKey())
                 ->lockForUpdate()
                 ->first();
@@ -111,7 +115,7 @@ final class PoolStrategy implements EntitlementStrategy
 
             $locked->update(['status' => LicenseUsageStatus::Released]);
 
-            $affected = License::query()
+            $affected = EntitlementModels::license()::query()
                 ->whereKey($locked->license_id)
                 ->where('slot_used', '>=', $locked->amount)
                 ->decrement('slot_used', $locked->amount);

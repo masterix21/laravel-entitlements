@@ -25,6 +25,7 @@ final class LaravelEntitlementsServiceProvider extends PackageServiceProvider
                 'create_entitlement_license_usages_table',
                 'add_allows_multiple_active_plans_to_entitlement_plan_categories_table',
                 'create_entitlement_plan_transitions_table',
+                'add_unique_type_per_plan_to_entitlement_plan_items_table',
             ])
             ->hasCommand(ApplyDuePlanTransitionsCommand::class);
     }
@@ -38,8 +39,9 @@ final class LaravelEntitlementsServiceProvider extends PackageServiceProvider
     {
         $this->validateTypeEnum();
         $this->loadJsonTranslationsFrom(__DIR__.'/../lang');
+        $this->loadJsonTranslationsFrom($this->app->langPath('vendor/laravel-entitlements'));
         $this->publishes([
-            __DIR__.'/../lang' => $this->app->langPath(),
+            __DIR__.'/../lang' => $this->app->langPath('vendor/laravel-entitlements'),
         ], 'entitlements-translations');
     }
 
@@ -52,7 +54,7 @@ final class LaravelEntitlementsServiceProvider extends PackageServiceProvider
         }
 
         if (! is_string($class) || ! enum_exists($class) || ! is_subclass_of($class, EntitlementType::class)) {
-            throw InvalidEntitlementTypeException::invalid((string) $class);
+            throw InvalidEntitlementTypeException::invalid(is_string($class) ? $class : get_debug_type($class));
         }
     }
 }
