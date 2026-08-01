@@ -501,8 +501,8 @@ Hook your domain logic via standard Laravel listeners. The two-phase release flo
 - `UnsupportedEntitlementOperationException` — consume/release on a read-only (computed or boolean) type, `can()` on a boolean type, or `allows()` on a countable type
 - `ComputedUsageResolverException` — resolver missing for a computed type, registered for a non-computed type, or returning a negative or non-integer result
 - `AnchorNotActiveForTransition` — `changePlan()` called on a non-anchor or expired license
-- `IncompatiblePlanTransition` — the target plan drops a type that still has open usages
-- `InsufficientCapacityForTransition` — the target plan's capacity is lower than the currently used amount
+- `IncompatiblePlanTransition` — the target plan drops a type that still has open usages, or has no items at all
+- `InsufficientCapacityForTransition` — the target plan's capacity is lower than the currently used amount (for computed types the registered resolver provides the used amount)
 - `InvalidTransitionScheduledDate` — `AtDate` mode with a missing or past `scheduledAt`
 - `NoOpPlanTransition` — the target plan and quantities are identical to the current ones
 - `PlanCategoryExclusivityViolation` — a second active plan in a category where `allows_multiple_active_plans` is `false`
@@ -725,13 +725,13 @@ your app prefers.
 
 The package ships JSON translation files for English (`en`), Italian (`it`), Chinese (`zh`) and Russian (`ru`) covering every string used by the Filament UI. They are loaded automatically — no extra setup needed.
 
-To customize the translations, publish them to your app's `lang/` directory:
+To customize the translations, publish them to your app's `lang/vendor/laravel-entitlements/` directory:
 
 ```bash
 php artisan vendor:publish --tag="entitlements-translations"
 ```
 
-You can then edit `lang/it.json` and `lang/en.json` and add other locales (e.g. `lang/fr.json`) using the English strings as keys.
+You can then edit `lang/vendor/laravel-entitlements/it.json` and `lang/vendor/laravel-entitlements/en.json` and add other locales (e.g. `lang/vendor/laravel-entitlements/fr.json`) using the English strings as keys. Published files override the ones shipped with the package.
 
 ## AI guidelines (Laravel Boost)
 
