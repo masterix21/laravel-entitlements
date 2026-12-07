@@ -164,6 +164,12 @@ Entitlements::changePlan($anchor, $newPlan, PlanTransitionMode::AtDate, schedule
 Entitlements::cancelTransition($transition);
 ```
 
+The new group keeps the term already paid for: a change applied mid-term
+(`Immediate`, or `AtDate` before the end) ends when the replaced group would
+have ended. A new billing period starts only when the change applies at or
+after that end (`EndOfPeriod`), when the replaced group had no end, or when the
+new plan is recurring (no end).
+
 `changePlan()` must receive the group's **anchor** license (`parent_id === null`;
 find it via `$license->parent` when needed). Validation rejects:
 

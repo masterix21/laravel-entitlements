@@ -302,6 +302,24 @@ final class Entitlements
         return $transition;
     }
 
+    /**
+     * A plan change keeps the term already paid for: the new group ends when
+     * the replaced one would have ended. Only when that term is already over
+     * (end of period) or open-ended does the new plan start a period of its own.
+     */
+    private function transitionEndsAt(License $anchor, Plan $newPlan, CarbonInterface $transitionAt): ?CarbonInterface
+    {
+        if ($newPlan->is_recurring) {
+            return null;
+        }
+
+        if ($anchor->ends_at !== null && $anchor->ends_at->isAfter($transitionAt)) {
+            return $anchor->ends_at;
+        }
+
+        return $newPlan->billing_period->advance($transitionAt);
+    }
+
     private function resolveScheduledAt(
         License $anchor,
         PlanTransitionMode $mode,
@@ -400,7 +418,7 @@ final class Entitlements
 
                 $subscriber = $anchor->subscriber;
                 $transitionAt = now();
-                $endsAt = $newPlan->is_recurring ? null : $newPlan->billing_period->advance($transitionAt);
+                $endsAt = $this->transitionEndsAt($anchor, $newPlan, $transitionAt);
 
                 $newAnchorId = null;
                 $newLicensesByType = [];

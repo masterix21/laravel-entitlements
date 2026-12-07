@@ -369,6 +369,41 @@ it('applies an immediate transition: closes old group, creates new, migrates usa
     Event::assertDispatched(PlanTransitionApplied::class);
 });
 
+it('keeps the end of the replaced group when a plan change applies mid-term', function (PlanTransitionMode $mode): void {
+    $subscriber = Subscriber::create(['name' => 'acme']);
+    $plan = makePlan([['type' => TestType::Single->value, 'quantity' => 1]]);
+    $endsAt = now()->addMonths(5)->startOfSecond();
+    $anchor = Entitlements::assignPlan($subscriber, $plan, now()->subMonths(7), endsAt: $endsAt)->first();
+
+    $target = makePlan([['type' => TestType::Single->value, 'quantity' => 2]]);
+    $transition = Entitlements::changePlan($anchor, $target, $mode, scheduledAt: now()->addMonth());
+
+    if ($mode === PlanTransitionMode::AtDate) {
+        $this->travelTo(now()->addMonth()->addSecond());
+        Entitlements::applyDueTransitions();
+    }
+
+    expect($transition->fresh()->newAnchorLicense->ends_at->equalTo($endsAt))->toBeTrue();
+})->with([
+    'immediate' => [PlanTransitionMode::Immediate],
+    'at a date' => [PlanTransitionMode::AtDate],
+]);
+
+it('starts a new period when the plan change applies at the end of the term', function (): void {
+    $subscriber = Subscriber::create(['name' => 'acme']);
+    $plan = makePlan([['type' => TestType::Single->value, 'quantity' => 1]]);
+    $anchor = Entitlements::assignPlan($subscriber, $plan, now())->first();
+    $endsAt = $anchor->ends_at;
+
+    $target = makePlan([['type' => TestType::Single->value, 'quantity' => 2]]);
+    $transition = Entitlements::changePlan($anchor, $target, PlanTransitionMode::EndOfPeriod);
+
+    $this->travelTo($endsAt->copy()->addSecond());
+    Entitlements::applyDueTransitions();
+
+    expect($transition->fresh()->newAnchorLicense->ends_at->equalTo($endsAt->copy()->addSecond()->addMonth()))->toBeTrue();
+});
+
 it('schedules an end-of-period transition without altering the current group', function (): void {
     Event::fake([PlanTransitionScheduled::class, PlanTransitionApplied::class]);
 
