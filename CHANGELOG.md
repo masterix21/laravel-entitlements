@@ -2,6 +2,14 @@
 
 All notable changes to `laravel-entitlements` will be documented in this file.
 
+## 1.4.0 - 2026-12-07
+
+Plan changes now keep the term already paid for.
+
+### Changed
+
+- **Plan change end date** — a transition applied before the replaced group ends (`Immediate`, or `AtDate` before the end) now gives the new group the end date of the replaced one. Before, the new group always started a full billing period from the moment of the change, extending the term of every mid-term upgrade or downgrade. A new period still starts when the change applies at or after the end (`EndOfPeriod`), when the replaced group had no end, or when the new plan is recurring.
+
 ## 1.3.1 - 2026-08-01
 
 Patch release: concurrency, event-timing and validation fixes across the entitlements core and the Filament plugin, a new unique index on plan item types, and Laravel Boost AI guidelines for host applications.
